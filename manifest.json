@@ -1,0 +1,9 @@
+{
+  "id": "obsidian-inboxer",
+  "name": "Inboxer",
+  "version": "0.1.0",
+  "minAppVersion": "1.4.0",
+  "description": "Keyboard-driven workflow for processing notes in an inbox folder. Rename, move, merge, or delete each note and auto-advance to the next.",
+  "author": "John Vining",
+  "isDesktopOnly": false
+}
