@@ -184,6 +184,28 @@ class InboxerModal extends Modal {
     // Controls area
     this.controlsEl = container.createDiv("inboxer-controls");
 
+    // Keyboard shortcuts
+    this.scope.register([], "n", () => {
+      this.next();
+      return false;
+    });
+    this.scope.register([], "p", () => {
+      this.previous();
+      return false;
+    });
+    this.scope.register([], "m", () => {
+      this.merge();
+      return false;
+    });
+    this.scope.register([], "o", () => {
+      this.move();
+      return false;
+    });
+    this.scope.register([], "d", () => {
+      this.delete();
+      return false;
+    });
+
     this.render();
   }
 
