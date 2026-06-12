@@ -1,6 +1,7 @@
 import {
   App,
   FuzzySuggestModal,
+  Modal,
   Notice,
   Plugin,
   PluginSettingTab,
@@ -30,12 +31,6 @@ export default class InboxerPlugin extends Plugin {
   settings!: InboxerSettings;
   private statusBarItem!: HTMLElement;
 
-  // Tracks the inbox file most recently visible in the active leaf. We auto-advance
-  // when *this* file is deleted or moved out of the inbox by any means — including
-  // built-in commands like "Delete current file" or "Move current file to another
-  // folder", which complete asynchronously and outside our control flow.
-  private lastActiveInboxFile: string | null = null;
-
   async onload() {
     await this.loadSettings();
 
@@ -43,72 +38,16 @@ export default class InboxerPlugin extends Plugin {
 
     this.addCommand({
       id: "start-inbox-session",
-      name: "Start inbox session (open first note)",
+      name: "Start inbox session",
       callback: () => this.startSession(),
-    });
-
-    this.addCommand({
-      id: "next-inbox-note",
-      name: "Skip to next inbox note",
-      callback: () => this.advanceTo(1),
-    });
-
-    this.addCommand({
-      id: "previous-inbox-note",
-      name: "Previous inbox note",
-      callback: () => this.advanceTo(-1),
-    });
-
-    this.addCommand({
-      id: "merge-current-note",
-      name: "Merge current note into another note…",
-      checkCallback: (checking) => {
-        const file = this.app.workspace.getActiveFile();
-        if (!file) return false;
-        if (!checking) this.promptMerge(file);
-        return true;
-      },
     });
 
     this.addSettingTab(new InboxerSettingTab(this.app, this));
 
-    this.registerEvent(
-      this.app.workspace.on("file-open", (file) => {
-        if (file && this.isInInbox(file)) {
-          this.lastActiveInboxFile = file.path;
-        }
-        this.updateStatusBar();
-      }),
-    );
-
-    this.registerEvent(
-      this.app.vault.on("delete", (file) => {
-        if (file.path === this.lastActiveInboxFile) {
-          this.lastActiveInboxFile = null;
-          void this.openNextAfter(file.path);
-        }
-        this.updateStatusBar();
-      }),
-    );
-
-    this.registerEvent(
-      this.app.vault.on("rename", (file, oldPath) => {
-        if (oldPath === this.lastActiveInboxFile) {
-          if (file instanceof TFile && this.isInInbox(file)) {
-            // Renamed within the inbox — keep tracking it; don't advance.
-            this.lastActiveInboxFile = file.path;
-          } else {
-            // Moved out of the inbox — advance.
-            this.lastActiveInboxFile = null;
-            void this.openNextAfter(oldPath);
-          }
-        }
-        this.updateStatusBar();
-      }),
-    );
-
-    this.registerEvent(this.app.vault.on("create", () => this.updateStatusBar()));
     this.app.workspace.onLayoutReady(() => this.updateStatusBar());
+    this.registerEvent(this.app.vault.on("create", () => this.updateStatusBar()));
+    this.registerEvent(this.app.vault.on("delete", () => this.updateStatusBar()));
+    this.registerEvent(this.app.vault.on("rename", () => this.updateStatusBar()));
   }
 
   async loadSettings() {
@@ -120,7 +59,7 @@ export default class InboxerPlugin extends Plugin {
     this.updateStatusBar();
   }
 
-  private getInboxFiles(): TFile[] {
+  getInboxFiles(): TFile[] {
     const folder = this.app.vault.getAbstractFileByPath(this.settings.inboxFolder);
     if (!(folder instanceof TFolder)) return [];
     const files: TFile[] = [];
@@ -149,25 +88,8 @@ export default class InboxerPlugin extends Plugin {
     });
   }
 
-  private isInInbox(file: TAbstractFile): boolean {
-    const inbox = this.settings.inboxFolder;
-    if (!inbox) return false;
-    if (this.settings.includeSubfolders) {
-      return file.path === inbox || file.path.startsWith(inbox + "/");
-    }
-    return file.parent?.path === inbox;
-  }
-
   private updateStatusBar() {
     const files = this.getInboxFiles();
-    const active = this.app.workspace.getActiveFile();
-    if (active && this.isInInbox(active)) {
-      const idx = files.findIndex((f) => f.path === active.path);
-      if (idx >= 0) {
-        this.statusBarItem.setText(`Inbox: ${idx + 1}/${files.length}`);
-        return;
-      }
-    }
     this.statusBarItem.setText(files.length > 0 ? `Inbox: ${files.length}` : "");
   }
 
@@ -177,57 +99,237 @@ export default class InboxerPlugin extends Plugin {
       new Notice(`Inbox folder "${this.settings.inboxFolder}" is empty or missing.`);
       return;
     }
-    await this.app.workspace.getLeaf().openFile(files[0]);
+    new InboxerModal(this.app, this, files[0]).open();
   }
 
-  async advanceTo(direction: 1 | -1) {
-    const files = this.getInboxFiles();
-    if (files.length === 0) {
-      new Notice("Inbox is empty.");
-      return;
-    }
-    const current = this.app.workspace.getActiveFile();
-    let target: TFile = files[0];
-    if (current) {
-      const idx = files.findIndex((f) => f.path === current.path);
-      if (idx >= 0) {
-        const nextIdx = (idx + direction + files.length) % files.length;
-        target = files[nextIdx];
-      }
-    }
-    await this.app.workspace.getLeaf().openFile(target);
-  }
-
-  /** Open whatever inbox file comes next after `originalPath` was removed. */
-  private async openNextAfter(originalPath: string) {
-    const remaining = this.getInboxFiles().filter((f) => f.path !== originalPath);
-    if (remaining.length === 0) {
-      new Notice("Inbox is empty.");
-      return;
-    }
-    await this.app.workspace.getLeaf().openFile(remaining[0]);
-  }
-
-  private async promptMerge(file: TFile) {
-    new NoteSuggestModal(this.app, file, async (target) => {
-      const oldPath = file.path;
-      try {
-        const sourceContent = await this.app.vault.read(file);
-        const targetContent = await this.app.vault.read(target);
-        const sep = this.settings.mergeSeparator;
-        const tail = targetContent.endsWith("\n") ? "" : "\n";
-        await this.app.vault.modify(target, targetContent + tail + sep + sourceContent);
-        await this.app.fileManager.trashFile(file);
-        new Notice(`Merged into "${target.basename}"`);
-        // The vault 'delete' event handler will auto-advance, but only if the
-        // merged file was the tracked active file. If it wasn't, advance now.
-        if (oldPath !== this.lastActiveInboxFile) {
-          await this.openNextAfter(oldPath);
+  async mergeFile(file: TFile): Promise<void> {
+    return new Promise((resolve) => {
+      new NoteSuggestModal(this.app, file, async (target) => {
+        try {
+          const sourceContent = await this.app.vault.read(file);
+          const targetContent = await this.app.vault.read(target);
+          const sep = this.settings.mergeSeparator;
+          const tail = targetContent.endsWith("\n") ? "" : "\n";
+          await this.app.vault.modify(target, targetContent + tail + sep + sourceContent);
+          await this.app.fileManager.trashFile(file);
+          new Notice(`Merged into "${target.basename}"`);
+          resolve();
+        } catch (err) {
+          new Notice(`Merge failed: ${(err as Error).message}`);
+          resolve();
         }
-      } catch (err) {
-        new Notice(`Merge failed: ${(err as Error).message}`);
+      }).open();
+    });
+  }
+
+  async moveFile(file: TFile): Promise<void> {
+    return new Promise((resolve) => {
+      new FolderSuggestModal(this.app, async (folder) => {
+        try {
+          await this.app.fileManager.renameFile(file, `${folder.path}/${file.name}`);
+          new Notice(`Moved to "${folder.name}"`);
+          resolve();
+        } catch (err) {
+          new Notice(`Move failed: ${(err as Error).message}`);
+          resolve();
+        }
+      }).open();
+    });
+  }
+
+  async deleteFile(file: TFile): Promise<void> {
+    try {
+      await this.app.fileManager.trashFile(file);
+      new Notice(`Deleted "${file.basename}"`);
+    } catch (err) {
+      new Notice(`Delete failed: ${(err as Error).message}`);
+    }
+  }
+}
+
+class InboxerModal extends Modal {
+  private currentFile: TFile | null = null;
+  private files: TFile[] = [];
+  private currentIndex: number = 0;
+  private fileContentEl!: HTMLElement;
+  private controlsEl!: HTMLElement;
+
+  constructor(
+    app: App,
+    private plugin: InboxerPlugin,
+    initialFile: TFile,
+  ) {
+    super(app);
+    this.currentFile = initialFile;
+    this.refreshFiles();
+    this.currentIndex = this.files.findIndex((f) => f.path === initialFile.path);
+  }
+
+  onOpen() {
+    this.titleEl.setText("Inbox Processor");
+
+    const container = this.contentEl;
+    container.addClass("inboxer-modal");
+
+    // Content area
+    this.fileContentEl = container.createDiv("inboxer-content");
+    this.fileContentEl.style.maxHeight = "400px";
+    this.fileContentEl.style.overflow = "auto";
+    this.fileContentEl.style.marginBottom = "20px";
+    this.fileContentEl.style.padding = "10px";
+    this.fileContentEl.style.border = "1px solid var(--divider-color)";
+    this.fileContentEl.style.borderRadius = "4px";
+    this.fileContentEl.style.backgroundColor = "var(--background-secondary)";
+
+    // Controls area
+    this.controlsEl = container.createDiv("inboxer-controls");
+
+    this.render();
+  }
+
+  private refreshFiles() {
+    this.files = this.plugin.getInboxFiles();
+  }
+
+  private async render() {
+    this.refreshFiles();
+
+    if (this.files.length === 0) {
+      this.fileContentEl.empty();
+      this.fileContentEl.createEl("div", {
+        text: "🎉 You're done! Inbox is empty.",
+        attr: { style: "text-align: center; padding: 40px; font-size: 18px;" },
+      });
+      this.renderControls();
+      return;
+    }
+
+    // Find current file in refreshed list
+    if (this.currentFile) {
+      this.currentIndex = this.files.findIndex((f) => f.path === this.currentFile!.path);
+      if (this.currentIndex === -1) {
+        this.currentIndex = Math.min(this.currentIndex, this.files.length - 1);
+        this.currentFile = this.files[this.currentIndex];
       }
-    }).open();
+    } else {
+      this.currentFile = this.files[0];
+      this.currentIndex = 0;
+    }
+
+    // Display file content
+    this.fileContentEl.empty();
+    const content = await this.app.vault.read(this.currentFile!);
+
+    const header = this.fileContentEl.createDiv("inboxer-header");
+    header.style.marginBottom = "10px";
+    header.style.paddingBottom = "10px";
+    header.style.borderBottom = "1px solid var(--divider-color)";
+
+    header.createEl("div", {
+      text: `📄 ${this.currentFile!.basename}`,
+      attr: { style: "font-weight: bold; margin-bottom: 5px;" },
+    });
+
+    header.createEl("div", {
+      text: `${this.currentIndex + 1} of ${this.files.length}`,
+      attr: { style: "font-size: 12px; color: var(--text-muted);" },
+    });
+
+    const contentDiv = this.fileContentEl.createDiv("inboxer-file-content");
+    contentDiv.createEl("pre", { text: content });
+    contentDiv.style.fontSize = "12px";
+    contentDiv.style.whiteSpace = "pre-wrap";
+    contentDiv.style.wordWrap = "break-word";
+
+    this.renderControls();
+  }
+
+  private renderControls() {
+    this.controlsEl.empty();
+
+    const buttonContainer = this.controlsEl.createDiv("inboxer-buttons");
+    buttonContainer.style.display = "flex";
+    buttonContainer.style.gap = "8px";
+    buttonContainer.style.flexWrap = "wrap";
+    buttonContainer.style.marginBottom = "10px";
+
+    const createBtn = (text: string, callback: () => void) => {
+      const btn = buttonContainer.createEl("button", { text });
+      btn.style.padding = "8px 12px";
+      btn.style.borderRadius = "4px";
+      btn.style.border = "1px solid var(--divider-color)";
+      btn.style.cursor = "pointer";
+      btn.style.backgroundColor = "var(--background-tertiary)";
+      btn.style.color = "var(--text-normal)";
+      btn.addEventListener("click", callback);
+      btn.addEventListener("mouseenter", () => {
+        btn.style.backgroundColor = "var(--interactive-accent)";
+      });
+      btn.addEventListener("mouseleave", () => {
+        btn.style.backgroundColor = "var(--background-tertiary)";
+      });
+      return btn;
+    };
+
+    if (this.files.length > 0) {
+      createBtn("⬅️ Previous", () => this.previous());
+      createBtn("➡️ Next", () => this.next());
+      createBtn("🔗 Merge", () => this.merge());
+      createBtn("📁 Move", () => this.move());
+      createBtn("🗑️ Delete", () => this.delete());
+    }
+
+    createBtn("❌ Close", () => this.close());
+
+    // Keyboard shortcuts info
+    const shortcutsEl = this.controlsEl.createDiv("inboxer-shortcuts");
+    shortcutsEl.style.fontSize = "11px";
+    shortcutsEl.style.color = "var(--text-muted)";
+    shortcutsEl.style.marginTop = "10px";
+    shortcutsEl.innerHTML = `
+      <div style="line-height: 1.6;">
+        <strong>Keyboard Shortcuts:</strong><br/>
+        <kbd>N</kbd> Next | <kbd>P</kbd> Previous | <kbd>M</kbd> Merge | <kbd>O</kbd> Move | <kbd>D</kbd> Delete | <kbd>Esc</kbd> Close
+      </div>
+    `;
+  }
+
+  private async next() {
+    if (this.currentIndex < this.files.length - 1) {
+      this.currentIndex++;
+      this.currentFile = this.files[this.currentIndex];
+      await this.render();
+    }
+  }
+
+  private async previous() {
+    if (this.currentIndex > 0) {
+      this.currentIndex--;
+      this.currentFile = this.files[this.currentIndex];
+      await this.render();
+    }
+  }
+
+  private async merge() {
+    if (!this.currentFile) return;
+    await this.plugin.mergeFile(this.currentFile);
+    await this.next();
+  }
+
+  private async move() {
+    if (!this.currentFile) return;
+    await this.plugin.moveFile(this.currentFile);
+    await this.next();
+  }
+
+  private async delete() {
+    if (!this.currentFile) return;
+    await this.plugin.deleteFile(this.currentFile);
+    await this.next();
+  }
+
+  onClose() {
+    // Modal closed
   }
 }
 
@@ -321,18 +423,36 @@ class InboxerSettingTab extends PluginSettingTab {
           await this.plugin.saveSettings();
         }),
       );
+  }
+}
 
-    containerEl.createEl("h3", { text: "Hotkey setup" });
-    const help = containerEl.createEl("div");
-    help.createEl("p", {
-      text: "Inboxer auto-advances when the active inbox file is deleted, moved, or merged. Bind hotkeys to these built-in Obsidian commands and they will trigger an advance automatically:",
-    });
-    const list = help.createEl("ul");
-    list.createEl("li", { text: "Delete current file  (uses your confirm-delete setting)" });
-    list.createEl("li", { text: "Move current file to another folder" });
-    list.createEl("li", { text: "Edit file title  (rename inline; stays on the file)" });
-    help.createEl("p", {
-      text: "Then bind the Inboxer commands for: Start inbox session, Skip to next inbox note, Previous inbox note, and Merge current note into another note.",
-    });
+class FolderSuggestModal extends FuzzySuggestModal<TFolder> {
+  constructor(
+    app: App,
+    private onChoose: (folder: TFolder) => void,
+  ) {
+    super(app);
+    this.setPlaceholder("Move to folder\u2026");
+  }
+
+  getItems(): TFolder[] {
+    const folders: TFolder[] = [];
+    const collect = (f: TFolder) => {
+      folders.push(f);
+      for (const child of f.children) {
+        if (child instanceof TFolder) collect(child);
+      }
+    };
+    const root = this.app.vault.getRoot();
+    if (root instanceof TFolder) collect(root);
+    return folders;
+  }
+
+  getItemText(folder: TFolder): string {
+    return folder.path;
+  }
+
+  onChooseItem(folder: TFolder): void {
+    this.onChoose(folder);
   }
 }
