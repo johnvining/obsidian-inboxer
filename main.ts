@@ -197,7 +197,7 @@ class InboxerModal extends Modal {
     if (this.files.length === 0) {
       this.fileContentEl.empty();
       this.fileContentEl.createEl("div", {
-        text: "🎉 You're done! Inbox is empty.",
+        text: "You're done! Inbox is empty.",
         attr: { style: "text-align: center; padding: 40px; font-size: 18px;" },
       });
       this.renderControls();
@@ -226,7 +226,7 @@ class InboxerModal extends Modal {
     header.style.borderBottom = "1px solid var(--divider-color)";
 
     header.createEl("div", {
-      text: `📄 ${this.currentFile!.basename}`,
+      text: `${this.currentFile!.basename}`,
       attr: { style: "font-weight: bold; margin-bottom: 5px;" },
     });
 
@@ -272,14 +272,14 @@ class InboxerModal extends Modal {
     };
 
     if (this.files.length > 0) {
-      createBtn("⬅️ Previous", () => this.previous());
-      createBtn("➡️ Next", () => this.next());
-      createBtn("🔗 Merge", () => this.merge());
-      createBtn("📁 Move", () => this.move());
-      createBtn("🗑️ Delete", () => this.delete());
+      createBtn("Previous", () => this.previous());
+      createBtn("Next", () => this.next());
+      createBtn("Merge", () => this.merge());
+      createBtn("Move", () => this.move());
+      createBtn("Delete", () => this.delete());
     }
 
-    createBtn("❌ Close", () => this.close());
+    createBtn("Close", () => this.close());
 
     // Keyboard shortcuts info
     const shortcutsEl = this.controlsEl.createDiv("inboxer-shortcuts");
