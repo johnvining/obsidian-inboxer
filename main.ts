@@ -170,10 +170,13 @@ class InboxerModal extends Modal {
 
     const container = this.contentEl;
     container.addClass("inboxer-modal");
+    container.style.width = "60vw";
+    container.style.maxWidth = "700px";
 
     // Content area
     this.fileContentEl = container.createDiv("inboxer-content");
-    this.fileContentEl.style.maxHeight = "400px";
+    this.fileContentEl.style.maxHeight = "50vh";
+    this.fileContentEl.style.height = "400px";
     this.fileContentEl.style.overflow = "auto";
     this.fileContentEl.style.marginBottom = "20px";
     this.fileContentEl.style.padding = "10px";
